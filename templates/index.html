@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MYTV</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cpath%20d%3D%22M22%206%20L32%2016%20L42%206%22%20fill%3D%22none%22%20stroke%3D%22%23e50914%22%20stroke-width%3D%224%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%3Crect%20x%3D%224%22%20y%3D%2216%22%20width%3D%2256%22%20height%3D%2238%22%20rx%3D%229%22%20fill%3D%22%23e50914%22/%3E%3Crect%20x%3D%2210%22%20y%3D%2222%22%20width%3D%2244%22%20height%3D%2226%22%20rx%3D%225%22%20fill%3D%22%230f1115%22/%3E%3Cpath%20d%3D%22M28%2028%20L28%2042%20L40%2035%20Z%22%20fill%3D%22%23fff%22%20stroke%3D%22%23fff%22%20stroke-width%3D%222%22%20stroke-linejoin%3D%22round%22/%3E%3Crect%20x%3D%2220%22%20y%3D%2257%22%20width%3D%2224%22%20height%3D%224%22%20rx%3D%222%22%20fill%3D%22%23e50914%22/%3E%3C/svg%3E">
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17"></script>
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --text:#e8eaf0; --accent:#e50914; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:system-ui,sans-serif; background:var(--bg); color:var(--text);
+         display:grid; grid-template-columns:340px 1fr; height:100vh; }
+  aside { background:var(--panel); display:flex; flex-direction:column; overflow:hidden; }
+  h1 { font-size:1.8rem; padding:16px 14px 4px; color:#fff; display:flex; align-items:center; gap:10px; }
+  h1 b { letter-spacing:2px; font-weight:800; }
+  h1 span { color:var(--accent); }
+  .controls { padding:10px 12px; display:flex; gap:8px; flex-direction:column; }
+  input[type=text], select { padding:10px; border-radius:8px; border:0; background:#242834; color:var(--text); }
+  label { font-size:.85rem; color:#aab; display:flex; gap:6px; align-items:center; }
+  #count { font-size:.8rem; color:#8b90a0; padding:0 14px 6px; }
+  #list { overflow-y:auto; flex:1; }
+  .ch { display:flex; align-items:center; gap:10px; padding:10px 14px; cursor:pointer;
+        border-left:3px solid transparent; }
+  .ch:hover, .ch.active { background:#222632; }
+  .ch.active { border-left-color:var(--accent); }
+  .ch img { width:36px; height:36px; object-fit:contain; background:#fff1; border-radius:6px; flex:none; }
+  .ch small { color:#8b90a0; display:block; }
+  .more { padding:12px 14px; color:#8b90a0; font-size:.85rem; }
+  main { display:flex; flex-direction:column; padding:16px; gap:10px; min-width:0; }
+  video { width:100%; flex:1; min-height:0; background:#000; border-radius:12px; }
+  #now { font-size:1.2rem; font-weight:600; }
+  #msg { color:#ff8a8a; min-height:1.2em; }
+  @media (max-width:800px) {
+    body { grid-template-columns:1fr; grid-template-rows:45vh 1fr; }
+    main { order:-1; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <h1><svg width="38" height="38" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M22 6 L32 16 L42 6" fill="none" stroke="#e50914" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><rect x="4" y="16" width="56" height="38" rx="9" fill="#e50914"/><rect x="10" y="22" width="44" height="26" rx="5" fill="#0f1115"/><path d="M28 28 L28 42 L40 35 Z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><rect x="20" y="57" width="24" height="4" rx="2" fill="#e50914"/></svg><b>MY<span>TV</span></b></h1>
+  <div class="controls">
+    <input type="text" id="q" placeholder="Search channels (e.g. asianet, kairali, pogo)">
+    <select id="country"></select>
+    <select id="grp"><option value="">All categories</option></select>
+    <label><input type="checkbox" id="nogeo" checked> Hide geo-blocked channels</label>
+  </div>
+  <div id="count"></div>
+  <div id="list"></div>
+</aside>
+<main>
+  <div id="now">Select a channel</div>
+  <div id="msg"></div>
+  <video id="v" controls autoplay playsinline></video>
+</main>
+<script>
+const LIMIT = 300;
+let all = [], hls;
+const $ = id => document.getElementById(id);
+const regions = new Intl.DisplayNames(['en'], { type: 'region' });
+const countryName = c => { if (!c) return 'International / Unknown'; try { return regions.of(c); } catch { return c; } };
+
+async function load() {
+  all = await (await fetch('/api/channels')).json();
+
+  const counts = {};
+  all.forEach(c => counts[c.country] = (counts[c.country] || 0) + 1);
+  const codes = Object.keys(counts).sort((a, b) => countryName(a).localeCompare(countryName(b)));
+  if (codes.includes('IN')) codes.splice(codes.indexOf('IN'), 1), codes.unshift('IN');  // India first
+  $('country').innerHTML = '<option value="*">All countries (' + all.length + ')</option>' +
+    codes.map(c => `<option value="${c}">${countryName(c)} (${counts[c]})</option>`).join('');
+  if (codes.includes('IN')) $('country').value = 'IN';
+
+  [...new Set(all.map(c => c.group))].sort().forEach(g => {
+    const o = document.createElement('option'); o.textContent = g; $('grp').appendChild(o);
+  });
+  render();
+}
+
+function render() {
+  const q = $('q').value.toLowerCase(), g = $('grp').value, k = $('country').value, hide = $('nogeo').checked;
+  const found = all.filter(c =>
+    (k === '*' || c.country === k) &&
+    (!g || c.group === g) &&
+    (!hide || !/geo-blocked/i.test(c.name)) &&
+    c.name.toLowerCase().includes(q));
+
+  $('count').textContent = found.length + ' channels';
+  const list = $('list'); list.innerHTML = '';
+  found.slice(0, LIMIT).forEach(c => {
+    const d = document.createElement('div'); d.className = 'ch';
+    const img = document.createElement('img'); img.src = c.logo; img.loading = 'lazy';
+    img.onerror = () => img.style.visibility = 'hidden';
+    const t = document.createElement('div'); t.textContent = c.name;
+    const s = document.createElement('small'); s.textContent = c.group + ' · ' + countryName(c.country);
+    t.appendChild(s); d.append(img, t);
+    d.onclick = () => play(c, d);
+    list.appendChild(d);
+  });
+  if (found.length > LIMIT) {
+    const m = document.createElement('div'); m.className = 'more';
+    m.textContent = `Showing first ${LIMIT}. Use search or filters to narrow down.`;
+    list.appendChild(m);
+  }
+}
+
+function play(c, el) {
+  document.querySelectorAll('.ch.active').forEach(e => e.classList.remove('active'));
+  el.classList.add('active');
+  $('now').textContent = c.name;
+  start(c.url, false);
+}
+
+// Tries the direct URL first; on a fatal error retries through /proxy
+function start(url, viaProxy) {
+  $('msg').textContent = viaProxy ? 'Retrying via proxy...' : '';
+  const v = $('v');
+  if (hls) hls.destroy();
+  const src = viaProxy ? '/proxy?url=' + encodeURIComponent(url) : url;
+  if (Hls.isSupported()) {
+    hls = new Hls();
+    hls.loadSource(src);
+    hls.attachMedia(v);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { $('msg').textContent = ''; });
+    hls.on(Hls.Events.ERROR, (_, d) => {
+      if (!d.fatal) return;
+      if (!viaProxy) start(url, true);
+      else $('msg').textContent = 'Stream unavailable. Try another channel.';
+    });
+  } else {
+    v.src = src;
+  }
+  v.play().catch(() => {});
+}
+
+$('q').oninput = render;
+$('grp').onchange = render;
+$('country').onchange = render;
+$('nogeo').onchange = render;
+load();
+</script>
+</body>
+</html>
